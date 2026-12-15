@@ -41,7 +41,15 @@ def collect(i):
                         html = (Path(fixtures)/(['0_a','1_','2_t'][i]+f'{p:02}')).read_text()
                     else:
                         time.sleep(2)
-                        with urlopen(url,timeout=35) as response:
+                        try:
+                            response = urlopen(url,timeout=25)
+                        except OSError as err:
+                            import subprocess
+                            print('재시도', i, word, p, str(err)[:170])
+                            time.sleep(3)
+                            import io
+                            response = io.BytesIO(subprocess.check_output(['curl','--fail','--silent','--show-error','--location','--max-time','30','--proto','=https',url]))
+                        with response:
                             html = response.read(12000000).decode('utf-8','replace')
                     rows = tab.evaluate('([i,h])=>extract(i,h)',[i,html])
                     if not rows or all(j['id'] in seen for j in rows):
@@ -63,9 +71,12 @@ def collect(i):
 
 with concurrent.futures.ThreadPoolExecutor(3) as pool:
     fresh = list(pool.map(collect,range(3)))
-if not all(fresh):
-    raise SystemExit('일부 사이트 수집 실패 · 기존 파일 유지')
+if not any(fresh):
+    raise SystemExit('전체 사이트 수집 실패 · 기존 파일 유지')
 for i, group in enumerate(fresh):
+    if not group:
+        print('::warning::기존 자료 유지', i)
+        continue
     prior = {j['id']:j for j in seed['rows'][i] if j.get('date','')>=start.isoformat() or (not j.get('date') and j.get('lastSeen',seed['day'])>=start.isoformat())}
     for j in prior.values():
         if not j.get('date'):
@@ -76,7 +87,11 @@ for i, group in enumerate(fresh):
             job['lastSeen'] = today.isoformat()
         prior[key] = job
     seed['rows'][i] = list(prior.values())
+seed['missed'] = [i for i,group in enumerate(fresh) if not group]
 seed.update(day=today.isoformat(),updated=clock.isoformat(timespec='minutes'),topics=topics,q=topics[0])
 payload=json.dumps(seed,ensure_ascii=False,separators=(',',':')).replace('<',r'\u003c')
+if 'seed.missed?.length' not in tail:
+    tail=tail.replace(" $('dates').textContent=", """ if(!live&&seed.missed?.length)$('notice').textContent+=' 갱신 실패로 이전 자료 유지 · '+seed.missed.map(i=>names[i]).join(', ')
+ $('dates').textContent=""")
 result=head+'<script id="seed" type="application/json">'+payload+'</script>'+tail
 Path('preview.html' if fixtures else 'index.html').write_text(result,encoding='utf-8')
